@@ -16,13 +16,24 @@
 #   - makes a random password, kept in /etc/tsubasa/tun.env (run again, it
 #     keeps it), and a systemd service started with
 #     -gateway -fec -obfs -streams;
-#   - opens the UDP port in ufw, firewalld or iptables, whichever is in use;
-#   - prints the block for the phone's profile, and keeps it in
-#     /etc/tsubasa/phone-profile.yaml.
+#   - opens the UDP port, and lets the tunnel's forwarded packets through, in
+#     every firewall that is in use: ufw and firewalld through their own
+#     commands; iptables and nftables (each table with its own input or
+#     forward chain, such as a provider's default-drop chain) through rules
+#     of its own, marked "tsubasa", that the service adds when it starts,
+#     takes away when it stops, and checks every five minutes. It saves no
+#     other rule and changes no rule but its own;
+#   - writes the phone's profile to /etc/tsubasa/phone-profile.yaml, and
+#     prints it with the password hidden (TSUBASA_SHOW=1 prints it whole).
+#
+# The phone's client (Clash Meta with tsubasa, branch feature/tsubasa-proxy of
+# momooy/ClashMetaForAndroid) has tsubasa v1.310.30 inside it: wire
+# protocol 2, the same as the v310.30 installed here.
 #
 # Settings, from the environment: TSUBASA_PORT (UDP port, default 15300),
 # TSUBASA_TAG (release to install, default v310.30), TSUBASA_UNINSTALL=1 (take
-# it all away again).
+# it all away again), TSUBASA_SHOW=1 (print the password too),
+# TSUBASA_CHECK=1 (only look: say what it finds and would do, change nothing).
 set -euo pipefail
 
 TAG=${TSUBASA_TAG:-v310.30}
@@ -31,6 +42,8 @@ REPO=AFK-in-RL/tsubasa
 GO_VERSION=1.27.5
 ETC=/etc/tsubasa
 UNIT=/etc/systemd/system/tsubasa-tun.service
+FW=/usr/local/lib/tsubasa/firewall.sh
+TUN=tsub0
 
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -41,15 +54,17 @@ command -v systemctl >/dev/null && [ -d /run/systemd/system ] || die "this syste
 
 # ---------------------------------------------------------------- uninstall
 if [ "${TSUBASA_UNINSTALL:-}" = 1 ]; then
-	systemctl disable --now tsubasa-tun 2>/dev/null || true
-	rm -f "$UNIT" /usr/local/bin/tsubasa-tun
-	systemctl daemon-reload
+	systemctl disable --now tsubasa-firewall.timer 2>/dev/null || true
+	systemctl disable --now tsubasa-tun 2>/dev/null || true   # its stop takes its own firewall rules away
 	if [ -f "$ETC/port" ]; then
 		p=$(cat "$ETC/port")
+		[ -x "$FW" ] && "$FW" close "$p" "$TUN" || true
 		command -v ufw >/dev/null && ufw delete allow "$p/udp" >/dev/null 2>&1 || true
 		command -v firewall-cmd >/dev/null && firewall-cmd --permanent --remove-port="$p/udp" >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1 || true
-		iptables -D INPUT -p udp --dport "$p" -m comment --comment tsubasa -j ACCEPT 2>/dev/null || true
 	fi
+	rm -f "$UNIT" /etc/systemd/system/tsubasa-firewall.service /etc/systemd/system/tsubasa-firewall.timer /usr/local/bin/tsubasa-tun "$FW"
+	rmdir /usr/local/lib/tsubasa 2>/dev/null || true
+	systemctl daemon-reload
 	rm -rf "$ETC"
 	say "tsubasa-tun is gone"
 	exit 0
@@ -72,7 +87,10 @@ command -v tar >/dev/null || need+=(tar)
 command -v iptables >/dev/null || command -v nft >/dev/null || need+=(iptables)
 command -v ip >/dev/null || need+=(iproute2)
 command -v sha256sum >/dev/null || need+=(coreutils)
-if [ ${#need[@]} -gt 0 ]; then
+CHECK=${TSUBASA_CHECK:-}
+if [ ${#need[@]} -gt 0 ] && [ "$CHECK" = 1 ]; then
+	say "would install: ${need[*]}"
+elif [ ${#need[@]} -gt 0 ]; then
 	say "installing ${need[*]}"
 	if command -v apt-get >/dev/null; then
 		DEBIAN_FRONTEND=noninteractive apt-get update -qq
@@ -87,22 +105,44 @@ if [ ${#need[@]} -gt 0 ]; then
 fi
 
 # ---------------------------------------------------------------- TUN
-if [ ! -c /dev/net/tun ]; then
+if [ ! -c /dev/net/tun ] && [ "$CHECK" != 1 ]; then
 	modprobe tun 2>/dev/null || true
 	mkdir -p /dev/net
 	[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200 2>/dev/null || true
 	chmod 0666 /dev/net/tun 2>/dev/null || true
 fi
-if ! ip tuntap add dev tsbcheck0 mode tun 2>/dev/null; then
+if [ "$CHECK" = 1 ] && ! command -v ip >/dev/null; then
+	if [ -c /dev/net/tun ]; then say "/dev/net/tun is there (opening it is tried once ip is installed)"; else warn "/dev/net/tun is missing"; fi
+elif ! ip tuntap add dev tsbcheck0 mode tun 2>/dev/null; then
 	case "$VIRT" in
 		openvz|lxc|lxc-libvirt|docker|podman|container-other)
 			die "this VPS is a container ($VIRT) without TUN. Turn on TUN/TAP in the hosting panel (often under Settings or Features), reboot it, and run this again." ;;
 		*)
 			die "a TUN device cannot be opened here. If the hosting panel has a TUN/TAP switch, turn it on, reboot, and run this again." ;;
 	esac
+else
+	ip link del tsbcheck0 2>/dev/null || true
+	say "TUN works"
 fi
-ip link del tsbcheck0 2>/dev/null || true
-say "TUN works"
+
+if [ "$CHECK" = 1 ]; then
+	if command -v ss >/dev/null && ss -Hlun "sport = :$PORT" | grep -q .; then
+		warn "UDP $PORT is in use: run with TSUBASA_PORT=another number"
+	else
+		say "UDP $PORT is free"
+	fi
+	command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && say "ufw is active: would run ufw allow $PORT/udp"
+	command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1 && say "firewalld is running: would add $PORT/udp to it"
+	command -v iptables >/dev/null && say "iptables ($(iptables -V 2>/dev/null)): would insert, while the service runs, INPUT udp dport $PORT and FORWARD -i/-o $TUN accept rules marked tsubasa"
+	if command -v nft >/dev/null; then
+		nft list chains 2>/dev/null | awk '/^table /{t=$2" "$3} /^[ \t]*chain /{c=$2} /hook (input|forward)[ ;]/{print t, c, ($0 ~ /policy drop/ ? "(policy drop)" : "")}' |
+			grep -v -E '^(ip|ip6) (filter|nat|mangle|raw|security) |firewalld ' |
+			while read -r line; do say "nftables chain $line: would insert accept rules marked tsubasa while the service runs"; done
+	fi
+	systemctl is-active -q tsubasa-tun 2>/dev/null && say "tsubasa-tun is installed and running already"
+	say "check only: nothing was changed"
+	exit 0
+fi
 
 # ---------------------------------------------------------------- binary
 WORK=$(mktemp -d)
@@ -165,20 +205,24 @@ umask 077
 cat > "$ETC/tun.env" <<EOF
 # Read by tsubasa-tun.service. Made by install-server.sh.
 TSUBASA_PASSWORD=$PASSWORD
-TSUBASA_FLAGS=-mode server -listen :$PORT -tun-addr 10.9.0.1/24 -gateway -fec -obfs -streams
+TSUBASA_PORT=$PORT
+TSUBASA_FLAGS=-mode server -listen :$PORT -tun $TUN -tun-addr 10.9.0.1/24 -gateway -fec -obfs -streams
 EOF
 umask 022
 cat > "$UNIT" <<'EOF'
 [Unit]
 Description=tsubasa TUN exit (for yamabiko and the Android client)
 Documentation=https://github.com/AFK-in-RL/tsubasa
-After=network-online.target
+After=network-online.target nftables.service firewalld.service ufw.service netfilter-persistent.service
 Wants=network-online.target
 
 [Service]
 Type=exec
 EnvironmentFile=/etc/tsubasa/tun.env
+# Its own firewall rules, and only those ("+": with full rights).
+ExecStartPre=+/usr/local/lib/tsubasa/firewall.sh open ${TSUBASA_PORT} tsub0
 ExecStart=/usr/local/bin/tsubasa-tun $TSUBASA_FLAGS
+ExecStopPost=+/usr/local/lib/tsubasa/firewall.sh close ${TSUBASA_PORT} tsub0
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
@@ -198,41 +242,122 @@ WantedBy=multi-user.target
 EOF
 
 # ---------------------------------------------------------------- firewall
+mkdir -p "$(dirname "$FW")"
+cat > "$FW" <<'EOF'
+#!/bin/sh
+# Made by tsubasa's install-server.sh. Opens (open) or closes (close) the
+# exit's UDP port, and lets the tunnel's forwarded packets through, in
+# iptables and in every nftables table that has a base chain of its own on
+# the input or forward hook (in nftables a packet that one table accepts is
+# still dropped by another's chain, so each needs the rule). Only rules
+# marked "tsubasa" are added or taken away; nothing is saved.
+#   firewall.sh open|close PORT [TUN]
+set -u
+act=${1:?open or close}; port=${2:?port}; tun=${3:-tsub0}
+tag=tsubasa
+
+ipt() { # ipt TOOL ARGS...: add or remove one rule in iptables / ip6tables
+	tool=$1; shift
+	command -v "$tool" >/dev/null || return 0
+	if [ "$act" = open ]; then
+		"$tool" -C "$@" -m comment --comment "$tag" -j ACCEPT 2>/dev/null ||
+			"$tool" -I "$@" -m comment --comment "$tag" -j ACCEPT 2>/dev/null
+	else
+		while "$tool" -D "$@" -m comment --comment "$tag" -j ACCEPT 2>/dev/null; do :; done
+	fi
+}
+for t in iptables ip6tables; do
+	ipt "$t" INPUT -p udp --dport "$port"
+	ipt "$t" FORWARD -i "$tun"
+	ipt "$t" FORWARD -o "$tun"
+done
+
+command -v nft >/dev/null || exit 0
+# Base chains on the input and forward hooks: "family table chain hook". The
+# tables iptables and firewalld keep are left to them.
+nft list chains 2>/dev/null | awk '
+	/^table /            { fam = $2; tbl = $3 }
+	/^[ \t]*chain /      { ch = $2 }
+	/hook input[ ;]/     { print fam, tbl, ch, "input" }
+	/hook forward[ ;]/   { print fam, tbl, ch, "forward" }' |
+while read -r fam tbl ch hook; do
+	case "$fam" in ip|ip6|inet) ;; *) continue ;; esac
+	case "$tbl" in firewalld) continue ;; esac
+	case "$fam:$tbl" in ip:filter|ip:nat|ip:mangle|ip:raw|ip:security|ip6:filter|ip6:nat|ip6:mangle|ip6:raw|ip6:security)
+		command -v iptables >/dev/null && continue ;;   # iptables's own (iptables-nft): done above
+	esac
+	if [ "$act" = open ]; then
+		nft list chain "$fam" "$tbl" "$ch" 2>/dev/null | grep -q "comment \"$tag\"" && continue
+		if [ "$hook" = input ]; then
+			nft insert rule "$fam" "$tbl" "$ch" udp dport "$port" accept comment "\"$tag\"" 2>/dev/null
+		else
+			nft insert rule "$fam" "$tbl" "$ch" iifname "$tun" accept comment "\"$tag\"" 2>/dev/null
+			nft insert rule "$fam" "$tbl" "$ch" oifname "$tun" accept comment "\"$tag\"" 2>/dev/null
+		fi
+	else
+		nft -a list chain "$fam" "$tbl" "$ch" 2>/dev/null | sed -n "s/.*comment \"$tag\".*# handle \([0-9]*\).*/\1/p" |
+			while read -r h; do nft delete rule "$fam" "$tbl" "$ch" handle "$h" 2>/dev/null; done
+	fi
+done
+exit 0
+EOF
+chmod 0755 "$FW"
+
+# A provider's rules may be loaded again after the service has started:
+# put its own back every five minutes (it adds nothing that is there).
+cat > /etc/systemd/system/tsubasa-firewall.service <<'EOF'
+[Unit]
+Description=tsubasa: keep the exit's own firewall rules in place
+Requisite=tsubasa-tun.service
+After=tsubasa-tun.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/tsubasa/tun.env
+ExecStart=/usr/local/lib/tsubasa/firewall.sh open ${TSUBASA_PORT} tsub0
+EOF
+cat > /etc/systemd/system/tsubasa-firewall.timer <<'EOF'
+[Unit]
+Description=tsubasa: check the exit's own firewall rules every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+EOF
+
 opened=""
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
 	ufw allow "$PORT/udp" comment tsubasa >/dev/null
-	opened="ufw"
-elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+	opened="ufw, "
+fi
+if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
 	firewall-cmd --permanent --add-port="$PORT/udp" >/dev/null
 	firewall-cmd --reload >/dev/null
-	opened="firewalld"
-elif command -v iptables >/dev/null; then
-	if ! iptables -C INPUT -p udp --dport "$PORT" -m comment --comment tsubasa -j ACCEPT 2>/dev/null; then
-		iptables -I INPUT 1 -p udp --dport "$PORT" -m comment --comment tsubasa -j ACCEPT 2>/dev/null ||
-			iptables -I INPUT 1 -p udp --dport "$PORT" -j ACCEPT
-	fi
-	opened="iptables"
-	# Keep the rule across reboots where the system keeps iptables rules.
-	if command -v netfilter-persistent >/dev/null; then
-		netfilter-persistent save >/dev/null 2>&1 || true
-	elif [ -d /etc/iptables ]; then
-		iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
-	elif [ -f /etc/sysconfig/iptables ]; then
-		iptables-save > /etc/sysconfig/iptables 2>/dev/null || true
-	fi
+	opened="${opened}firewalld, "
 fi
-[ -n "$opened" ] && say "UDP $PORT opened in $opened"
+command -v iptables >/dev/null && opened="${opened}iptables, "
+if command -v nft >/dev/null; then
+	others=$(nft list chains 2>/dev/null | awk '/^table /{t=$2" "$3} /hook (input|forward)[ ;]/{print t}' | sort -u |
+		grep -v -E '^(ip|ip6) (filter|nat|mangle|raw|security)$|firewalld$' | tr '\n' ',' | sed 's/,$//; s/,/, /g' || true)
+	[ -n "$others" ] && opened="${opened}nftables ($others), "
+fi
+opened=${opened%, }
 
 # ---------------------------------------------------------------- start
 systemctl daemon-reload
 systemctl enable -q tsubasa-tun
 systemctl restart tsubasa-tun
+systemctl enable -q --now tsubasa-firewall.timer
 sleep 3
 if ! systemctl is-active -q tsubasa-tun; then
 	journalctl -u tsubasa-tun -n 30 --no-pager >&2 || true
 	die "tsubasa-tun did not stay up; its log is above"
 fi
 say "tsubasa-tun is running"
+[ -n "$opened" ] && say "UDP $PORT opened, and the tunnel let through, in: $opened"
 
 # ---------------------------------------------------------------- the phone's profile
 IP=$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)
@@ -268,10 +393,15 @@ EOF
 umask 022
 
 echo
-say "done. The phone's profile (also in $ETC/phone-profile.yaml):"
+say "done. The phone's profile is in $ETC/phone-profile.yaml (readable by root only):"
 echo "--------------------------------------------------------------------"
-cat "$ETC/phone-profile.yaml"
+if [ "${TSUBASA_SHOW:-}" = 1 ]; then
+	cat "$ETC/phone-profile.yaml"
+else
+	sed 's/^\(  password: \).*/\1"(hidden: sudo cat '"$ETC"'\/phone-profile.yaml)"/' "$ETC/phone-profile.yaml"
+fi
 echo "--------------------------------------------------------------------"
-echo "Keep it to yourself: it holds the tunnel's password."
+echo "It holds the tunnel's password: copy it to the phone yourself, and to nobody else."
 echo "If the hosting company has its own firewall (a security group in the"
-echo "web panel: AWS, Google Cloud, Oracle, Alibaba, Tencent...), allow UDP $PORT there too."
+echo "web panel: AWS, Google Cloud, Oracle, Alibaba, Tencent, Vultr...), allow UDP $PORT there too:"
+echo "this script cannot reach it."
