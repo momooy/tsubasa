@@ -41,10 +41,13 @@ type Settings struct {
 	Repeat       int           // probes per size; >=1 arrival means "passes"
 	RoundTimeout time.Duration // wait for arrivals per round
 	Interval     time.Duration // gap between full re-calibrations, give or take intervalSpread
-	MinWire      int           // smallest size the bisection will probe
-	MaxWire      int           // largest legal wire size (PMTU cap / ceiling)
-	DiscoverMTU  bool          // also probe for the largest non-fragmenting wire size
-	Logger       *log.Logger
+	// Hold, if set, is called before each run but the first, which waits until
+	// it returns: for a client that is not to send of its own accord just now.
+	Hold        func(ctx context.Context)
+	MinWire     int  // smallest size the bisection will probe
+	MaxWire     int  // largest legal wire size (PMTU cap / ceiling)
+	DiscoverMTU bool // also probe for the largest non-fragmenting wire size
+	Logger      *log.Logger
 }
 
 const (
@@ -213,6 +216,9 @@ func (c *Calibrator) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
+		}
+		if c.s.Hold != nil {
+			c.s.Hold(ctx)
 		}
 	}
 }

@@ -569,7 +569,7 @@ func (c *Client) streamConn() *clientStreams {
 		},
 		Reserve:      c.streamReserve(),
 		IdleTimeout:  streamIdle,
-		Keepalive:    streamKeepalive,
+		Keepalive:    c.streamBeat(),
 		TailRepair:   !c.cfg.NoTailRepair,
 		StreamWindow: c.cfg.StreamWindow,
 		ConnWindow:   c.cfg.ConnWindow,
@@ -600,12 +600,16 @@ func (c *Client) maxStreamPacket() int {
 }
 
 func (c *Client) sendStream(token uint32, p []byte, filler bool) error {
+	now := time.Now()
 	c.mu.Lock()
 	l, tun := c.link, c.tun
-	c.lastTX = time.Now()
+	c.lastTX = now
 	c.mu.Unlock()
 	if l == nil {
 		return ErrNoStreams
+	}
+	if len(p) >= aStreams {
+		c.rest.crossed(now, false)
 	}
 	w, err := l.EncodeStream(token, p, filler)
 	if err != nil {

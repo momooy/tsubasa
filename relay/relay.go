@@ -112,9 +112,12 @@ type Config struct {
 	// before the old one is let go, and streams go on across it. To an
 	// observer a session is then a flow of minutes to one address and port,
 	// not of days. 0: never.
-	Hop      time.Duration
-	noPQ     bool                                      // tests: do not announce the post-quantum exchange
-	judgeOn  int                                       // tests: packets a path is judged on (link.JudgeOn); 0 for the link's own
+	Hop     time.Duration
+	noPQ    bool // tests: do not announce the post-quantum exchange
+	judgeOn int  // tests: packets a path is judged on (link.JudgeOn); 0 for the link's own
+	// dialing is told of each handshake's wire as the handshake begins, and
+	// what it returns is called when it is over (resting.dialing).
+	dialing  func(wireConn) (over func() (hurried bool))
 	wayOutOf func(server *net.UDPAddr) (net.IP, error) // tests: the local address a socket to server would have
 	carry    *CarryPort                                // the session's wire is a channel of a chain, not a socket (NewCarriedClient)
 	bare     bool                                      // this end carries for others, and takes bare payloads to carry (crypto.CapCarry)
@@ -1981,6 +1984,7 @@ type Client struct {
 	reading *link.Link // the session pumpWire is inside a read of, or decoding from: drainOld waits it out on the replaced one (under mu)
 
 	strays strayLog // datagrams on the wire that did not authenticate
+	rest   resting  // while nothing is to run by the clock (rest.go)
 
 	streamMu sync.Mutex
 	streams  *clientStreams // the stream connection, once a stream was opened
@@ -2117,6 +2121,7 @@ func (c *Client) Start(ctx context.Context) error {
 	}
 	backoff := 200 * time.Millisecond
 	for {
+		again := c.rest.changed() // Check: the network is another, or back
 		if err := c.handshake(); err == nil {
 			break
 		} else {
@@ -2126,6 +2131,8 @@ func (c *Client) Start(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-again:
+			backoff = 200 * time.Millisecond
 		case <-time.After(backoff):
 			if backoff < 3*time.Second {
 				backoff *= 2
@@ -2147,10 +2154,12 @@ func (c *Client) Start(ctx context.Context) error {
 		if cs.Logger == nil {
 			cs.Logger = c.cfg.Logger
 		}
+		cs.Hold = c.stayAwake
 		c.cal = calib.New(cs, c.sendProbeReq, c.applyCalibration)
 	}
 	c.exp.paths = make(chan struct{})
 	c.asked = make(chan struct{})
+	c.rest.up.Store(true)
 	var workers sync.WaitGroup
 	run := func(fn func()) {
 		workers.Add(1)
@@ -2483,6 +2492,7 @@ func (c *Client) ackLoop(ctx context.Context) {
 	measures := c.cfg.Measure || c.cfg.CC || c.cfg.Autotune > 0
 	var lastPaths string
 	for n := 0; ; n++ {
+		c.doze(ctx, &c.rest.moved, restSettle, c.answersAwaited)
 		select {
 		case <-ctx.Done():
 			return
@@ -2515,6 +2525,7 @@ func (c *Client) ackLoop(ctx context.Context) {
 				case c.silence <- l:
 				default:
 				}
+				c.rest.wake() // failoverLoop, at rest
 			}
 			if l.Multipath() && n%pathLogTicks == pathLogTicks-1 {
 				if line := describePaths(l.Paths()); line != lastPaths {
@@ -2656,6 +2667,7 @@ func (c *Client) fecLoops(ctx context.Context) {
 	defer flush.Stop()
 	defer adapt.Stop()
 	for {
+		c.doze(ctx, &c.rest.data, restSettleFEC, nil)
 		select {
 		case <-ctx.Done():
 			return
@@ -2871,6 +2883,10 @@ func dialHandshake(addr *net.UDPAddr, cfg Config, obf *obfs.Obfuscator) (wireCon
 		setUDPBuffers(udp) // high-BDP paths need a big socket buffer or bursts drop (inner TCP reads loss)
 		wc = udp
 	}
+	hurried := func() bool { return false }
+	if cfg.dialing != nil {
+		hurried = cfg.dialing(wc)
+	}
 	cfg = cfg.linkConfig()
 	var tun wireConn
 	var sess *crypto.Session
@@ -2888,6 +2904,9 @@ func dialHandshake(addr *net.UDPAddr, cfg Config, obf *obfs.Obfuscator) (wireCon
 	} else {
 		tun = wrapWire(wc, cfg, obf) // adds the obfuscation layer when Config.Obfs is set
 		sess, rtt, err = handshakeOver(tun, cfg)
+	}
+	if hurried() {
+		err = errHurried
 	}
 	if err != nil {
 		tun.Close()
@@ -3024,6 +3043,7 @@ func (c *Client) dialServer(idx int) dialed {
 	}
 	d.addr = c.dialAddr(server)
 	start := time.Now()
+	cfg.dialing = c.rest.dialing
 	d.tun, d.link, d.err = dialHandshake(d.addr, cfg, c.obf)
 	d.took = time.Since(start)
 	if d.err != nil {
@@ -3050,6 +3070,7 @@ func (c *Client) install(d dialed) {
 	sameServer := c.sessionOf == server.String()
 	c.sessionOf = server.String()
 	c.tun, c.link, c.lastHS = tun, l, now
+	c.rest.heard.Store(now.UnixNano())
 	haveCalib, calWin, calMaxW, calFakeTCP := c.haveCalib, c.calWin, c.calMaxW, c.calFakeTCP
 	c.mu.Unlock()
 	if old != nil && oldLink != nil && sameServer {
@@ -3107,6 +3128,7 @@ func (c *Client) install(d dialed) {
 		c.mu.Unlock()
 	}
 	c.streamsAfterHandshake()
+	c.rest.crossed(time.Now(), true) // the loops have a session to greet, at rest too
 }
 
 // arrival is the keepalive a client sends on l when it has moved there from
@@ -3228,6 +3250,10 @@ func (c *Client) failoverLoop(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
+		c.doze(ctx, &c.rest.moved, restSettle, func() bool {
+			_, l := c.currentWire()
+			return len(c.silence) > 0 || l != nil && l.Due() && !l.Silent()
+		})
 		select {
 		case <-ctx.Done():
 			return
@@ -3268,6 +3294,9 @@ func (c *Client) failoverLoop(ctx context.Context) {
 			}
 			c.cfg.logf("path %v silent: %d questions unanswered on every path, reconnecting", c.servers[idx], asked)
 			c.answerSilence(l, next)
+			if _, cur := c.currentWire(); cur == l && l.Silent() {
+				c.rest.gaveUp.Store(time.Now().UnixNano())
+			}
 		}
 	}
 }
@@ -3383,6 +3412,10 @@ func (c *Client) autoTransportLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
+			if c.doze(ctx, &c.rest.moved, restSettle, nil) {
+				last = time.Now()
+				continue
+			}
 			took := now.Sub(last)
 			last = now
 			c.mu.Lock()
@@ -3506,10 +3539,12 @@ func (c *Client) pumpLocal(ctx context.Context) {
 			return
 		}
 		c.up.Add(uint64(len(cl.b)))
+		at := time.Now()
 		c.mu.Lock()
-		c.lastTX = time.Now()
+		c.lastTX = at
 		l, tun := c.link, c.tun
 		c.mu.Unlock()
+		c.rest.crossed(at, true)
 		gated := 0
 		if c.cfg.CC {
 			// Before it is sealed (sendUp).
@@ -3574,7 +3609,7 @@ func (c *Client) pumpWire(ctx context.Context) {
 		}
 	}
 	// The read looks up when the reorder buffer gives up the packet it waits
-	// for, and once a second otherwise. Its deadline is set when that time
+	// for, and once a second otherwise (at rest, hardly ever: restRead). Its deadline is set when that time
 	// changes, on a wire it was not set on, and every 64th read: not for
 	// every datagram, which was a clock read and a timer moved for each.
 	var (
@@ -3609,7 +3644,7 @@ func (c *Client) pumpWire(ctx context.Context) {
 		if left == 0 || tun != armedOn || !due.Equal(armed) {
 			at := due
 			if at.IsZero() {
-				at = time.Now().Add(time.Second)
+				at = time.Now().Add(c.readFor())
 			}
 			_ = tun.SetReadDeadline(at)
 			armedOn, armed, left = tun, due, 64
@@ -3629,6 +3664,7 @@ func (c *Client) pumpWire(ctx context.Context) {
 		if err != nil {
 			done()
 			left = 0 // the deadline has passed, or the wire is gone
+			c.rest.turns.Add(1)
 			if isTimeout(err) {
 				if rb != nil {
 					rb.Release(now, deliver)
@@ -3658,7 +3694,19 @@ func (c *Client) pumpWire(ctx context.Context) {
 			}
 			continue
 		}
+		c.rest.heard.Store(now.UnixNano())
+		if c.rest.parked.Load() > 0 && l.Due() {
+			c.rest.wake() // something to tell the server, or an answer owed
+		}
 		for _, ev := range evs {
+			switch ev.Type {
+			case link.EventData, link.EventNack:
+				c.rest.crossed(now, true)
+			case link.EventStream:
+				if len(ev.Data) >= aStreams {
+					c.rest.crossed(now, false)
+				}
+			}
 			switch ev.Type {
 			case link.EventData:
 				if rb != nil {
@@ -3769,17 +3817,22 @@ func (c *Client) respondProbeReq(tun wireConn, l *link.Link, gen uint32, specs [
 }
 
 func (c *Client) keepaliveLoop(ctx context.Context) {
-	t := time.NewTimer(jittered(c.keepalive)) // a drawn beat, not a fixed one
+	t := time.NewTimer(c.nextBeat()) // a drawn beat, not a fixed one
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.rest.repace():
+			t.Reset(c.nextBeat())
 		case <-t.C:
-			t.Reset(jittered(c.keepalive))
-			c.mu.Lock()
-			tun, l := c.tun, c.link
-			c.mu.Unlock()
+			c.rest.turns.Add(1)
+			t.Reset(c.nextBeat())
+			if c.rest.on.Load() {
+				c.beat()
+				continue
+			}
+			tun, l := c.currentWire()
 			if tun != nil && l != nil {
 				_, _ = tun.Write(l.Keepalive()) // a question: unanswered, the link asks again (PathProbes)
 			}
@@ -3806,15 +3859,9 @@ func (c *Client) watchWayOut(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			c.mu.Lock()
-			was := c.wayOut
-			c.mu.Unlock()
-			now, err := c.cfg.wayOut(c.currentServer())
-			if err != nil || was == nil || now.Equal(was) {
-				continue // no way out at all just now, or the same one
+			if !c.doze(ctx, &c.rest.moved, restSettle, nil) { // at rest the beat looks, and Check
+				c.leftBehind()
 			}
-			c.cfg.logf("the way to %v left from %v and leaves from %v now: a new session", c.currentServer(), was, now)
-			c.reconnect()
 		}
 	}
 }

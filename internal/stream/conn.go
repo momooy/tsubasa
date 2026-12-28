@@ -232,6 +232,7 @@ type Conn struct {
 	lastSendAt   time.Time // when an ack-eliciting packet last went out
 	pingDue      bool
 	pingReq      chan struct{}
+	keepalive    atomic.Int64 // Config.Keepalive, or what SetKeepalive made of it
 	dumpReq      chan chan string
 	sentBytes    uint64 // handed to Send, every kind of packet
 	sentPackets  uint64
@@ -380,6 +381,7 @@ func newConn(cfg Config) *Conn {
 	} else {
 		c.nextID = 2
 	}
+	c.keepalive.Store(int64(cfg.Keepalive))
 	c.ackThresh, c.ackDelay = ackEvery, cfg.MaxAckDelay
 	c.look()
 	if r := cfg.Resume; r != nil {
@@ -433,6 +435,12 @@ func (c *Conn) Ping() {
 	case c.pingReq <- struct{}{}:
 	default:
 	}
+}
+
+// SetKeepalive changes Config.Keepalive while the connection runs (0: never).
+func (c *Conn) SetKeepalive(d time.Duration) {
+	c.keepalive.Store(int64(d))
+	c.signal()
 }
 
 // Dump describes the connection's state, for diagnosis.
@@ -1096,7 +1104,7 @@ func (c *Conn) onTimers(now time.Time) {
 		c.Close()
 		return
 	}
-	if c.keepsAlive() && !c.pingDue && now.Sub(c.lastSendAt) >= c.cfg.Keepalive {
+	if c.keepsAlive() && !c.pingDue && now.Sub(c.lastSendAt) >= time.Duration(c.keepalive.Load()) {
 		c.pingDue = true
 	}
 	if c.listed > 0 && !c.lastEliciting.IsZero() && !now.Before(c.lastEliciting.Add(c.pto())) {
@@ -1134,7 +1142,7 @@ func (c *Conn) nextDeadline(now time.Time) time.Duration {
 		consider(c.lastRecv.Add(c.cfg.IdleTimeout + time.Millisecond))
 	}
 	if c.keepsAlive() {
-		consider(c.lastSendAt.Add(c.cfg.Keepalive))
+		consider(c.lastSendAt.Add(time.Duration(c.keepalive.Load())))
 	}
 	consider(c.quietDue)
 	consider(c.markDue)
@@ -1168,7 +1176,7 @@ func (c *Conn) nextDeadline(now time.Time) time.Duration {
 // connection from the keepalive's time after its last stream closed until
 // the idle timeout closed it.)
 func (c *Conn) keepsAlive() bool {
-	if c.cfg.Keepalive <= 0 || c.listed != 0 {
+	if c.keepalive.Load() <= 0 || c.listed != 0 {
 		return false
 	}
 	c.mu.Lock()

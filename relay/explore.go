@@ -108,6 +108,7 @@ func (c *Client) exploreLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		c.doze(ctx, &c.rest.moved, restSettle, nil)
 		c.mu.Lock()
 		l, tun := c.link, c.tun
 		c.mu.Unlock()
