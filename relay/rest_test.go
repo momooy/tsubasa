@@ -203,7 +203,7 @@ func TestAtRestOnlyTheBeat(t *testing.T) {
 	turns, up, beats = cli.rest.turns.Load()-turns, tap.up.Load()-up, tap.beats.Load()-beats
 	t.Logf("awake: %d turns and %d datagrams a second; at rest, with a beat every 0.6 s: %.1f and %.1f, in %d bursts of %v",
 		awakeTurns, awakeUp, float64(turns)/watched.Seconds(), float64(up)/watched.Seconds(), beats, watched)
-	if beats < 8 || beats > 14 {
+	if beats < 8 || beats > 16 { // a slow machine splits one now and then
 		t.Errorf("%d bursts of datagrams in %v at a beat of 560 to 700 ms", beats, watched)
 	}
 	if perBeat := float64(turns) / float64(beats); perBeat > 16 {

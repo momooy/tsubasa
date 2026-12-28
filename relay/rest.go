@@ -416,6 +416,11 @@ func (c *Client) check(n int64, tries int) {
 		}
 	}
 	for try := range tries {
+		select {
+		case <-over: // the client has ended in the meantime: no more sockets
+			return
+		default:
+		}
 		if carries() || try > 0 && c.rest.checks.Load() != n {
 			return // or a later Check goes on with it
 		}
