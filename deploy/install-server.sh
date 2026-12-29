@@ -4,7 +4,7 @@
 # One command on a fresh Linux VPS: tsubasa-tun as an exit for yamabiko and
 # for the Android client (Clash Meta with tsubasa), started now and at boot.
 #
-#   curl -fsSL https://raw.githubusercontent.com/momooy/tsubasa/feature/android-quickstart/deploy/install-server.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/momooy/tsubasa/feature/android-313/deploy/install-server.sh | sudo bash
 #
 # What it does, and asks nothing:
 #   - checks the system: systemd, the processor (amd64 or arm64), the kind of
