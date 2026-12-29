@@ -1087,7 +1087,10 @@ func (c *Client) streamsAfterHandshake() {
 }
 
 // closeStreams ends the client's stream connection, and returns once the server has
-// been told.
+// been told. One of before 312 is not: the farewell goes more than once, and each after the
+// first begins a connection there, which asks after its client every second for two minutes.
+// (A phone's radio was up for all of that whenever its tunnel had closed.) What such a server
+// has of this one ends in silence, as it did with a client of its own time.
 func (c *Client) closeStreams() {
 	c.streamMu.Lock()
 	cs := c.streams
@@ -1095,7 +1098,7 @@ func (c *Client) closeStreams() {
 	c.streamMu.Unlock()
 	switch {
 	case cs == nil:
-	case c.resting():
+	case c.resting(), !c.currentLink().PeerAnnounced(crypto.Cap312):
 		cs.conn.Drop()
 	default:
 		cs.conn.Close()

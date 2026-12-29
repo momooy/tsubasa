@@ -552,3 +552,32 @@ func TestRestAndCheckAtAnyTime(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// A server of 310 takes a farewell for the beginning of a connection, and goes on asking
+// after it: it is not told that the streams are over, and one of now is.
+func TestOnlyAServerThatKnowsAFarewellIsSentOne(t *testing.T) {
+	eachServer(t, func(t *testing.T, without crypto.Caps) {
+		cli, tap, _ := restPair(t, time.Minute, 0, without)
+		c, err := cli.OpenStream("192.0.2.1:80")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := streamEcho(c, "open", 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		has := func() int {
+			tap.srv.streamMu.Lock()
+			defer tap.srv.streamMu.Unlock()
+			return len(tap.srv.streamConns)
+		}
+		if has() != 1 {
+			t.Fatalf("the server has %d stream connections", has())
+		}
+		cli.closeStreams()
+		time.Sleep(300 * time.Millisecond)
+		if told := has() == 0; told != (without == 0) {
+			t.Fatalf("the server was told: %v", told)
+		}
+	})
+}
