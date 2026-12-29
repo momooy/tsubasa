@@ -113,36 +113,36 @@ func (h *hop) movedTo(sid uint32) { h.down.Store(sid) }
 // WriteApp queues one decoded downstream payload for the next hop. It never
 // blocks, so it cannot stall the Server's read loop.
 func (h *hop) WriteApp(app []byte) error {
-	offer(h.up, classed{b: append([]byte(nil), app...)})
+	offer(h.up, classed{b: append([]byte(nil), app...)}, "to the next hop")
 	return nil
 }
 
 // bareUp is WriteApp for what the session below sent bare: it goes on bare.
 func (h *hop) bareUp(channel uint32, pkt []byte) {
 	h.m.passedBare.Add(1)
-	offer(h.up, carriedPacket(pkt, channel, true))
+	offer(h.up, carriedPacket(pkt, channel, true), "to the next hop")
 }
 
 // ReadApp is the next payload from the next hop.
 func (h *hop) ReadApp() ([]byte, error) { return asDatagram(h.nextBack()) }
 
-func (h *hop) nextBack() (classed, error) { return takeClassed(h.back, h.ctx.Done()) }
+func (h *hop) nextBack() (classed, error) { return takeClassed(h.back, nil, h.ctx.Done()) }
 
 // ReadPacket is ReadApp's other side: what the client sends to the next hop.
 func (h *hop) ReadPacket() ([]byte, error) { return asDatagram(h.nextOut()) }
 
-func (h *hop) nextOut() (classed, error) { return takeClassed(h.up, h.ctx.Done()) }
+func (h *hop) nextOut() (classed, error) { return takeClassed(h.up, nil, h.ctx.Done()) }
 
 // WritePacket takes what the client decoded from the next hop.
 func (h *hop) WritePacket(pkt []byte) error {
-	offer(h.back, classed{b: pkt})
+	offer(h.back, classed{b: pkt}, "to the hop below")
 	return nil
 }
 
 // bareIn is WritePacket for what the next hop sent bare.
 func (h *hop) bareIn(channel uint32, pkt []byte) {
 	h.m.passedBare.Add(1)
-	offer(h.back, carriedPacket(pkt, channel, true))
+	offer(h.back, carriedPacket(pkt, channel, true), "to the hop below")
 }
 
 // Close ends the hop: its client stops, and closes its wire.
