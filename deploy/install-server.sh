@@ -22,21 +22,28 @@
 #     forward chain, such as a provider's default-drop chain) through rules
 #     of its own, marked "tsubasa", that the service adds when it starts,
 #     takes away when it stops, and checks every five minutes. It saves no
-#     other rule and changes no rule but its own;
+#     other rule and changes no rule but its own. (With nftables tsubasa-tun
+#     itself has some as well since 313, in tables named tsubasa_..., while it
+#     runs.);
 #   - writes the phone's profile to /etc/tsubasa/phone-profile.yaml, and
 #     prints it with the password hidden (TSUBASA_SHOW=1 prints it whole).
 #
 # The phone's client (Clash Meta with tsubasa, branch feature/tsubasa-proxy of
-# momooy/ClashMetaForAndroid) has tsubasa v1.310.30 inside it: wire
-# protocol 2, the same as the v310.30 installed here.
+# momooy/ClashMetaForAndroid) has tsubasa 313.43 inside it, the same as is
+# installed here. Any two of 310, 312 and 313 work together: an older client
+# goes on with this server, and this client with an older server.
+#
+# Run again on a server that has an older one, it puts the new one in its place
+# and keeps the password, the port and the profile's address. To go back:
+# TSUBASA_TAG=v310.30.
 #
 # Settings, from the environment: TSUBASA_PORT (UDP port, default 15300),
-# TSUBASA_TAG (release to install, default v310.30), TSUBASA_UNINSTALL=1 (take
+# TSUBASA_TAG (release to install, default v313.43), TSUBASA_UNINSTALL=1 (take
 # it all away again), TSUBASA_SHOW=1 (print the password too),
 # TSUBASA_CHECK=1 (only look: say what it finds and would do, change nothing).
 set -euo pipefail
 
-TAG=${TSUBASA_TAG:-v310.30}
+TAG=${TSUBASA_TAG:-v313.43}
 PORT=${TSUBASA_PORT:-15300}
 REPO=AFK-in-RL/tsubasa
 GO_VERSION=1.27.5
@@ -222,14 +229,15 @@ EnvironmentFile=/etc/tsubasa/tun.env
 # Its own firewall rules, and only those ("+": with full rights).
 ExecStartPre=+/usr/local/lib/tsubasa/firewall.sh open ${TSUBASA_PORT} tsub0
 ExecStart=/usr/local/bin/tsubasa-tun $TSUBASA_FLAGS
+ExecReload=/bin/kill -HUP $MAINPID
 ExecStopPost=+/usr/local/lib/tsubasa/firewall.sh close ${TSUBASA_PORT} tsub0
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
 TimeoutStopSec=20s
 LimitNOFILE=1048576
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN
 DeviceAllow=/dev/net/tun rw
 NoNewPrivileges=yes
 ProtectHome=yes
@@ -376,7 +384,6 @@ tsubasa:
   config: |
     [obfs]
     enabled = true
-    prefix = "tls"
     [fec]
     enabled = true
 
