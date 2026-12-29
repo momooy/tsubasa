@@ -2344,6 +2344,7 @@ func (c *Client) Start(ctx context.Context) error {
 		return errors.New("relay: client already started")
 	}
 	c.set.Store(c.goingBy(c.cfg().Config, c.cfg().keepalive))
+	c.phone.life = ctx
 	done, wireDone := make(chan struct{}), make(chan struct{})
 	c.lifecycleMu.Lock()
 	c.runDone, c.wireDone = done, wireDone

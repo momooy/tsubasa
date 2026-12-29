@@ -66,13 +66,14 @@ var errHurried = errors.New("relay: the handshake was given up for another")
 
 // phone is what a client keeps for that.
 type phone struct {
-	on     atomic.Bool  // at rest
-	up     atomic.Bool  // the client's loops run
-	stir   news.News    // it rests, or no longer, or Check was called
-	checks atomic.Int64 // Checks begun: one that finds a later one leaves it to it
-	gaveUp atomic.Int64 // when a silent session's server last made no other, unix nanoseconds
-	turns  atomic.Int64 // turns of what goes by a clock, for the tests
-	moving sync.Mutex   // leftBehind's
+	life   context.Context // the one Start was given: when it is done the client goes
+	on     atomic.Bool     // at rest
+	up     atomic.Bool     // the client's loops run
+	stir   news.News       // it rests, or no longer, or Check was called
+	checks atomic.Int64    // Checks begun: one that finds a later one leaves it to it
+	gaveUp atomic.Int64    // when a silent session's server last made no other, unix nanoseconds
+	turns  atomic.Int64    // turns of what goes by a clock, for the tests
+	moving sync.Mutex      // leftBehind's
 
 	mu    sync.Mutex
 	dials map[*handshaking]struct{} // the handshakes under way

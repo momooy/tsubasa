@@ -1033,7 +1033,9 @@ func (c *Client) sendStream(cs *clientStreams, path uint8, p []byte, filler bool
 	c.mu.Lock()
 	l, tun := c.link, c.tun
 	c.mu.Unlock()
-	if l == nil {
+	if l == nil || c.phone.life.Err() != nil && !l.Has(crypto.Cap312) {
+		// A server of before 312 answers the last word of a client that goes, the end of a
+		// stream, and asks after the answer every second from then on. It hears none.
 		return ErrNoStreams
 	}
 	w, err := l.AppendStream(cs.room[:0], path, cs.token, p, filler, now)
