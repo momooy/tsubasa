@@ -1135,8 +1135,8 @@ func (ps *pathSet) unheardLocked(now time.Time, enough func(*pathSend) int) (sin
 			asked-- // the latest may still be answered
 		}
 		t := time.Unix(0, at)
-		if !s.open || at <= ps.arrived.Load() || asked < max(enough(s), doubtLeast) || now.Sub(t) < doubtAfter {
-			continue
+		if !s.open || at <= ps.arrived.Load() || asked < max(enough(s), doubtLeast) || !s.dead && now.Sub(t) < doubtAfter {
+			continue // (what went to a dead one a moment ago is a question more, not a silence begun)
 		}
 		if !ok || t.Before(since) {
 			since, ok = t, true

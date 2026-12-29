@@ -878,6 +878,7 @@ func (c *Client) OpenUDP(addr string) (DatagramFlow, error) {
 }
 
 func (c *Client) open(addr string) (s *rstream.Stream, err error) {
+	c.wanted()
 	for range 2 { // the first may end just then: a rest has (restStreams)
 		cs := c.streamConn()
 		if cs == nil {

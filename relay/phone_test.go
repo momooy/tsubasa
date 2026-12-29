@@ -581,3 +581,54 @@ func TestOnlyAServerThatKnowsAFarewellIsSentOne(t *testing.T) {
 		}
 	})
 }
+
+// A session whose paths go to one address (the QUIC look) is Silent once its path is dead, and
+// stays so whatever else is asked on it. A question after a pause began its silence again: with
+// the pauses growing, the look at it always came right behind a question, and a server that
+// had begun anew was asked for no other session.
+func TestADeadPathStaysSilentWhenAskedAgain(t *testing.T) {
+	cli, tap, _ := restPair(t, time.Minute, 0, 0)
+	l := cli.currentLink()
+	l.AsOne()
+	cli.SetResting(true)
+	tap.mute.Store(true)
+	for end := time.Now().Add(20 * time.Second); !l.Silent(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it is not found silent")
+		}
+		l.KeepaliveOn(0)
+	}
+	for range 2 {
+		time.Sleep(2500 * time.Millisecond) // more than the link takes for a pause
+		l.KeepaliveOn(0)
+		if !l.Silent() {
+			t.Fatal("one question more, and it is not silent any longer")
+		}
+	}
+	// And who opens a page has another session asked for there and then.
+	cli.phone.on.Store(false)
+	for { // nobody else's
+		select {
+		case <-cli.silence:
+			continue
+		default:
+		}
+		break
+	}
+	gave := cli.phone.gaveUp.Load()
+	tap.srv.closeAllSessions()
+	tap.mute.Store(false)
+	began := time.Now()
+	c, err := cli.OpenStream("192.0.2.1:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for cli.currentLink() == l {
+		if time.Since(began) > 7*time.Second { // one under way has its 5 s
+			t.Fatalf("no other session (gave up: %v)", cli.phone.gaveUp.Load() != gave)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Logf("another session after %v", time.Since(began))
+}

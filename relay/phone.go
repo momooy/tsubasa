@@ -157,6 +157,20 @@ func (c *Client) gaveUpLately() bool {
 	return c.phone.on.Load() && at != 0 && time.Since(time.Unix(0, at)) < restBeat*3/4
 }
 
+// wanted is told that the application opens a connection. A dead path is asked less and less
+// often, every 32 s in the end, and another session with it (tend): for a page that somebody
+// waits for that is too long, when the server has come back meanwhile.
+func (c *Client) wanted() {
+	l := c.currentLink()
+	if l == nil || !c.silent(l) || c.gaveUpLately() {
+		return
+	}
+	select {
+	case c.silence <- l:
+	default: // it is being asked
+	}
+}
+
 // maySay looks, before each beat, at whether there is anything to be asked: not
 // without a network, where nothing could go, and not of a session that is over.
 func (c *Client) maySay(l *link.Link) bool {
