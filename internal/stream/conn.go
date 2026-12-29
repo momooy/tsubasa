@@ -248,14 +248,15 @@ const (
 type Conn struct {
 	cfg Config
 
-	in     inbox
-	wake   chan struct{}
-	done   chan struct{}
-	ended  chan struct{} // closed when the loop is over
-	closeO sync.Once
-	tell   bool          // the far end is to be told that it ended (Close); set before done is closed
-	there  atomic.Bool   // the far end has said that it ended
-	accept chan struct{} // opened has some
+	in      inbox
+	wake    chan struct{}
+	done    chan struct{}
+	ended   chan struct{} // closed when the loop is over
+	closeO  sync.Once
+	tell    bool          // the far end is to be told that it ended (Close); set before done is closed
+	wasGone bool          // the far end was found talking to another (gone); the run goroutine's
+	there   atomic.Bool   // the far end has said that it ended
+	accept  chan struct{} // opened has some
 
 	mu      sync.Mutex // guards streams, theirs, opened, nextID, closed
 	streams map[uint64]*Stream
@@ -686,7 +687,22 @@ func (c *Conn) end(tell bool) {
 // (reportsSent), and about as far apart, by every path, behind what went there. Each is
 // of a length of its own, and they go at no beat: three alike would be how every
 // connection of this kind ends.
+//
+// A server of before 312 takes each that finds no connection for the beginning of one, and
+// goes on asking after its client, once a second or many times, until the session is over: a
+// phone's radio was up for all of that. It is told as a client of its own time told it: once,
+// if it has just been heard on a connection that is not this one, and otherwise not at all.
 func (c *Conn) sayFarewell() {
+	if c.cfg.Client && !c.reads312() {
+		told := !c.wasGone
+		c.each(func() {
+			if !told {
+				told = true
+				_ = c.cfg.Send(c.id, farewell(1), true)
+			}
+		})
+		return
+	}
 	for n := max(c.reportTimes(), reportRepeat); n > 0; n-- {
 		c.each(func() { _ = c.cfg.Send(c.id, Farewell(), true) })
 		if n > 1 {
@@ -719,6 +735,7 @@ func Begins(p []byte) bool {
 // one never sent.
 func (c *Conn) gone() {
 	c.cfg.Logf("stream: the far end reports packets this connection never sent: it was talking to another; closing")
+	c.wasGone = true
 	c.Close()
 }
 

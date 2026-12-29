@@ -1062,6 +1062,32 @@ func (c *Client) onStream(ev link.Event) {
 	if cs != nil && cs.token == ev.Token {
 		c.down.Add(uint64(len(ev.Data)))
 		cs.conn.ReceiveOn(ev.Path, ev.Data)
+		return
+	}
+	c.endStray(ev)
+}
+
+// strayAgain is how long the server is not told again that a stream connection is over.
+const strayAgain = 2 * time.Second
+
+// endStray tells a server of before 312 that nobody has the stream connection it sent ev on.
+// One that has begun anew takes a request that was on its way to the one before it for the
+// beginning of a connection, and sent its answer again and again, fifty times a second, for as
+// long as the session lasted; a client of 310 said more with each packet, and was understood.
+// It is told once and not for each: what finds none there begins one.
+func (c *Client) endStray(ev link.Event) {
+	if l := c.currentLink(); l == nil || l.Has(crypto.Cap312) || !l.Has(crypto.CapStream) || rstream.IsFarewell(ev.Data) {
+		return
+	}
+	now := time.Now()
+	c.streamMu.Lock()
+	lately := now.Sub(c.strayAt) < strayAgain
+	if !lately {
+		c.strayAt = now
+	}
+	c.streamMu.Unlock()
+	if !lately {
+		_ = c.sendStream(&clientStreams{token: ev.Token}, ev.Path, rstream.Farewell(), true)
 	}
 }
 
@@ -1088,10 +1114,7 @@ func (c *Client) streamsAfterHandshake() {
 }
 
 // closeStreams ends the client's stream connection, and returns once the server has
-// been told. One of before 312 is not: the farewell goes more than once, and each after the
-// first begins a connection there, which asks after its client every second for two minutes.
-// (A phone's radio was up for all of that whenever its tunnel had closed.) What such a server
-// has of this one ends in silence, as it did with a client of its own time.
+// been told.
 func (c *Client) closeStreams() {
 	c.streamMu.Lock()
 	cs := c.streams
@@ -1099,7 +1122,7 @@ func (c *Client) closeStreams() {
 	c.streamMu.Unlock()
 	switch {
 	case cs == nil:
-	case c.resting(), !c.currentLink().PeerAnnounced(crypto.Cap312):
+	case c.resting():
 		cs.conn.Drop()
 	default:
 		cs.conn.Close()

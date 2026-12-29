@@ -2204,6 +2204,7 @@ type Client struct {
 
 	streamMu sync.Mutex
 	streams  *clientStreams // the stream connection, once a stream was opened
+	strayAt  time.Time      // when the server was last told that one is over (endStray)
 	token    uint32         // the latest one's
 
 	chain    *Client            // the client of the chain that carries this one's session, when this one runs it (NewCarriedClientVia)

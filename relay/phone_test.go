@@ -553,35 +553,6 @@ func TestRestAndCheckAtAnyTime(t *testing.T) {
 	wg.Wait()
 }
 
-// A server of 310 takes a farewell for the beginning of a connection, and goes on asking
-// after it: it is not told that the streams are over, and one of now is.
-func TestOnlyAServerThatKnowsAFarewellIsSentOne(t *testing.T) {
-	eachServer(t, func(t *testing.T, without crypto.Caps) {
-		cli, tap, _ := restPair(t, time.Minute, 0, without)
-		c, err := cli.OpenStream("192.0.2.1:80")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		if err := streamEcho(c, "open", 5*time.Second); err != nil {
-			t.Fatal(err)
-		}
-		has := func() int {
-			tap.srv.streamMu.Lock()
-			defer tap.srv.streamMu.Unlock()
-			return len(tap.srv.streamConns)
-		}
-		if has() != 1 {
-			t.Fatalf("the server has %d stream connections", has())
-		}
-		cli.closeStreams()
-		time.Sleep(300 * time.Millisecond)
-		if told := has() == 0; told != (without == 0) {
-			t.Fatalf("the server was told: %v", told)
-		}
-	})
-}
-
 // A session whose paths go to one address (the QUIC look) is Silent once its path is dead, and
 // stays so whatever else is asked on it. A question after a pause began its silence again: with
 // the pauses growing, the look at it always came right behind a question, and a server that
@@ -631,4 +602,27 @@ func TestADeadPathStaysSilentWhenAskedAgain(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Logf("another session after %v", time.Since(began))
+}
+
+// A stream connection that nobody has here is the server's word to nobody: one of 310, which
+// says it again and again, is told so, and once for all that arrive together.
+func TestAServersStrayStreamsAreEnded(t *testing.T) {
+	eachServer(t, func(t *testing.T, without crypto.Caps) {
+		cli, _, _ := restPair(t, time.Minute, 0, without)
+		at := func() time.Time {
+			cli.streamMu.Lock()
+			defer cli.streamMu.Unlock()
+			return cli.strayAt
+		}
+		ev := link.Event{Type: link.EventStream, Token: 0x80000001, Data: []byte{1, 1, 1}}
+		cli.onStream(ev)
+		first := at()
+		if told := !first.IsZero(); told != (without != 0) {
+			t.Fatalf("the server was told: %v", told)
+		}
+		cli.onStream(ev)
+		if !at().Equal(first) {
+			t.Fatal("it was told again at once")
+		}
+	})
 }
