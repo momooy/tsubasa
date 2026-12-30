@@ -17,6 +17,9 @@ import (
 //
 // It is a question that asks to have the answer found (RD, the 88th bit from where UDP begins). A resolver that
 // finds it itself, from the root on, asks without, and goes on as it did.
+//
+// A machine with none, as many a desktop is, has each program ask for itself, whom the network it is on says:
+// everyone but root is led there then, wherever that one is.
 func resolverRules(table, tun string, own, server netip.Addr, users []string, upstream []netip.Addr) string {
 	near, tcp := "ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 }", ""
 	if len(upstream) > 0 {
@@ -27,6 +30,9 @@ func resolverRules(table, tun string, own, server netip.Addr, users []string, up
 		up := "{ " + strings.Join(all, ", ") + " }"
 		near += " ip daddr != " + up
 		tcp = "\t\tip daddr " + up + " tcp dport 53 dnat ip to SERVER\n"
+	}
+	if slices.Contains(users, everyone) {
+		near, tcp = "ip daddr 127.0.0.0/8", "\t\tmeta nfproto ipv4 tcp dport 53 dnat ip to SERVER\n"
 	}
 	return strings.NewReplacer("TABLE", table, "TUN", tun, "OWN", own.String(), "USERS", strings.Join(users, ", "), "NEAR", near, "TCP", strings.ReplaceAll(tcp, "SERVER", server.String()), "SERVER", server.String()).Replace(`table inet TABLE
 delete table inet TABLE
@@ -50,6 +56,9 @@ TCP	}
 }
 `)
 }
+
+// everyone is all that use a machine, but for root.
+const everyone = "1-4294967294"
 
 // atPort53 is the sockets (their inodes) that this machine is asked by, from what /proc/net/udp and
 // udp6 say.

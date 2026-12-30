@@ -72,7 +72,7 @@ func ProbeVia(ctx context.Context, addr *net.UDPAddr, hop, cfg Config) (time.Dur
 	}
 	defer func() { cancel(); chain.Wait() }()
 	inner := carriedConfig(cfg)
-	inner.MaxWire, _ = CarriedSizes(hop.MaxWire)
+	inner.MaxWire, _ = CarriedSizes(hop.MostUp())
 	wire, err := port.dial()
 	if err != nil {
 		return 0, err

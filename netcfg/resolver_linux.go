@@ -27,13 +27,19 @@ var led struct {
 }
 
 // leadResolver has the resolver that this machine has itself ask server by the adapter tun
-// (resolverRules), until undo.
+// (resolverRules), or everyone where it has none, until undo.
 func leadResolver(tun string, server netip.Addr) (undo func(), err error) {
 	led.Lock()
 	defer led.Unlock()
-	users, programs := resolversHere()
-	if len(users) == 0 {
-		return nil, errors.New("this machine has no resolver of its own, or root runs it")
+	users, programs, none := resolversHere()
+	who := "this machine's own resolver asks"
+	switch {
+	case none && len(SystemResolvers(0, "")) == 0:
+		return nil, errors.New("this machine asks no resolver by IPv4")
+	case none:
+		users, who = []string{everyone}, "the programs here, but for root's, ask"
+	case len(users) == 0:
+		return nil, errors.New("root runs the resolver that this machine has")
 	}
 	own := slices.DeleteFunc(addrsOf(tun), netip.Addr.Is6)
 	if len(own) == 0 {
@@ -67,7 +73,7 @@ func leadResolver(tun string, server netip.Addr) (undo func(), err error) {
 		takeOut()
 		return nil, err
 	}
-	log.Printf("netcfg: what this machine's own resolver asks others goes to %v by %s: nft table %s (will revert on exit)", server, tun, table)
+	log.Printf("netcfg: what %s others goes to %v by %s: nft table %s (will revert on exit)", who, server, tun, table)
 	for _, p := range programs {
 		// dnsmasq lets go of what others told it before, at this signal: it would go on giving that
 		// for as long as they said.
@@ -86,7 +92,8 @@ func leadResolver(tun string, server netip.Addr) (undo func(), err error) {
 
 // resolversHere is the programs that answer at port 53 of this machine, and whom they run as by
 // now: dnsmasq opens that port as root, and is so no longer. But for root's: yamabiko is root's too.
-func resolversHere() (users []string, programs []int) {
+// none is that nobody answers there.
+func resolversHere() (users []string, programs []int, none bool) {
 	var tables []string
 	for _, t := range []string{"udp", "udp6"} {
 		b, _ := os.ReadFile("/proc/thread-self/net/" + t)
@@ -94,7 +101,7 @@ func resolversHere() (users []string, programs []int) {
 	}
 	asked := atPort53(tables...)
 	if len(asked) == 0 {
-		return nil, nil
+		return nil, nil, true
 	}
 	files, _ := filepath.Glob("/proc/[0-9]*/fd/*")
 	for _, f := range files {
@@ -114,5 +121,5 @@ func resolversHere() (users []string, programs []int) {
 			}
 		}
 	}
-	return users, programs
+	return users, programs, false
 }

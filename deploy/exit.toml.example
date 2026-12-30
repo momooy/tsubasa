@@ -91,6 +91,7 @@ multi    = true            # more than one client, each with a tun-addr of its o
 #   # paths     = 4            # four connections of it, where a network holds each to a speed
 #
 #   [route]
+#   domestic = "none"          # or a country's code, as "jp": its networks then stay off the tunnel. Left out, it is "cn"
 #   ipv6 = "tunnel"            # with tun-addr = "10.9.0.2/24,fd09::2/64", if this file's tun-addr has an IPv6 network
 #
 #   [fec]

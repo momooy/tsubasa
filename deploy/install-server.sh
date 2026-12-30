@@ -29,7 +29,7 @@
 #     prints it with the password hidden (TSUBASA_SHOW=1 prints it whole).
 #
 # The phone's client (Clash Meta with tsubasa, branch feature/tsubasa-proxy of
-# momooy/ClashMetaForAndroid) has tsubasa 313.43 inside it, the same as is
+# momooy/ClashMetaForAndroid) has tsubasa 313.90 inside it, the same as is
 # installed here. Any two of 310, 312 and 313 work together: an older client
 # goes on with this server, and this client with an older server.
 #
@@ -38,12 +38,12 @@
 # TSUBASA_TAG=v310.30.
 #
 # Settings, from the environment: TSUBASA_PORT (UDP port, default 15300),
-# TSUBASA_TAG (release to install, default v313.43), TSUBASA_UNINSTALL=1 (take
+# TSUBASA_TAG (release to install, default v313.90), TSUBASA_UNINSTALL=1 (take
 # it all away again), TSUBASA_SHOW=1 (print the password too),
 # TSUBASA_CHECK=1 (only look: say what it finds and would do, change nothing).
 set -euo pipefail
 
-TAG=${TSUBASA_TAG:-v313.43}
+TAG=${TSUBASA_TAG:-v313.90}
 PORT=${TSUBASA_PORT:-15300}
 REPO=AFK-in-RL/tsubasa
 GO_VERSION=1.27.5

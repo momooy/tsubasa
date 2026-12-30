@@ -5,9 +5,11 @@ package relay
 import (
 	"context"
 	mrand "math/rand/v2"
+	"net/netip"
 	"sync"
 	"time"
 
+	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/link"
 )
 
@@ -57,12 +59,29 @@ func (s *Server) tend(ctx context.Context, ss *serverSession) {
 	}
 }
 
+// thirdsPass notes that the next handshake with the session's server may go in thirds (Sites), once
+// datagrams as long as those have passed both ways. What passes under TCP headers says nothing of UDP.
+func (c *Client) thirdsPass(l *link.Link) bool {
+	if !l.Has(crypto.CapThirds) || !l.BothWays() {
+		return false
+	}
+	c.mu.Lock()
+	server, from, underTCP := c.sessionOf, c.wayOut, c.underTCP
+	c.mu.Unlock()
+	_, apart := l.ApartPath()
+	if at, err := netip.ParseAddrPort(server); err == nil && from != nil && !underTCP && !apart {
+		c.cfg().Sites.passes(at.Addr(), from)
+	}
+	return true
+}
+
 // tend looks after the client's session, and after the one that takes its
 // place when it has one.
 func (c *Client) tend(ctx context.Context) {
 	a := asker{who: "client"}
 	var stand pathLog
 	var on *link.Link
+	var long bool // thirdsPass
 	for {
 		changed := c.changed.Next()
 		c.mu.Lock()
@@ -73,7 +92,7 @@ func (c *Client) tend(ctx context.Context) {
 		if l != nil {
 			now := time.Now()
 			if l != on { // the session is told first what is asked of it
-				on, a.cfg = l, s.Config
+				on, a.cfg, long = l, s.Config, false
 				tellTo(tun, a.begin(l, server, &a))
 			}
 			for _, w := range l.Round(now) {
@@ -90,6 +109,8 @@ func (c *Client) tend(ctx context.Context) {
 					cal.Look()
 				}
 			}
+			long = long || c.thirdsPass(l)
+			c.goOn(l, tun)
 			if c.silent(l) && !c.gaveUpLately() {
 				c.tell()
 				select {

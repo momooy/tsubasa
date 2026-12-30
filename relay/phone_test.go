@@ -83,7 +83,8 @@ func noNews(c *Client) func(context.Context) <-chan struct{} {
 }
 
 // before313 is what a server of 310.30 does not announce.
-const before313 = crypto.CapWaits | crypto.CapBack | crypto.Cap312 | crypto.CapTwoKeys | crypto.CapAlong | crypto.CapDatagramPacket | crypto.CapAnyCut | crypto.CapProbed | crypto.CapElsewhere | crypto.CapNamed
+const before313 = crypto.CapWaits | crypto.CapBack | crypto.Cap312 | crypto.CapTwoKeys | crypto.CapAlong | crypto.CapDatagramPacket | crypto.CapAnyCut | crypto.CapProbed | crypto.CapElsewhere | crypto.CapNamed |
+	crypto.CapThirds | crypto.CapBrief | crypto.CapRuns | crypto.CapOutsiders | crypto.CapCredit
 
 // restTap is a way to a server, as a carrier's address translator is one: it
 // counts what goes each way, can carry nothing, and can forget its mappings.
@@ -174,6 +175,12 @@ func restTimes(t *testing.T, beat, gone, streamsGone time.Duration) {
 // streams, whose every connection is an echo.
 func restPair(t *testing.T, idle, delay time.Duration, without crypto.Caps) (*Client, *restTap, *chanApp) {
 	t.Helper()
+	return restPairBy(t, idle, delay, without, func(*Config) {})
+}
+
+// restPairBy is restPair with a client that goes by something else.
+func restPairBy(t *testing.T, idle, delay time.Duration, without crypto.Caps, client func(*Config)) (*Client, *restTap, *chanApp) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg := Config{
 		PSK: crypto.DerivePSK("a client at rest, test pre-shared key, long enough"), MaxWire: 1452, Policy: sizing.Auto,
@@ -193,6 +200,7 @@ func restPair(t *testing.T, idle, delay time.Duration, without crypto.Caps) (*Cl
 	tap := newRestTap(ctx, t, conn.LocalAddr().(*net.UDPAddr), delay)
 	tap.srv = srv
 	app := &chanApp{in: make(chan []byte, 64), out: make(chan []byte, 64)}
+	client(&cfg)
 	cli := NewPacketClient(app, []*net.UDPAddr{tap.wire.LocalAddr().(*net.UDPAddr)}, cfg, 300*time.Millisecond)
 	set := *cli.cfg()
 	set.changes = noNews(cli)
@@ -201,7 +209,7 @@ func restPair(t *testing.T, idle, delay time.Duration, without crypto.Caps) (*Cl
 	if err := cli.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for end := time.Now().Add(10 * time.Second); !keepaliveAnswered(cli) || !cli.StreamsAvailable(); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); !cfg.Rests && !keepaliveAnswered(cli) || !cli.StreamsAvailable(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the session did not come up")
 		}
@@ -520,6 +528,45 @@ func TestAtRestWithNoNetworkItIsPatient(t *testing.T) {
 			t.Errorf("%v for a packet once the network was back for a beat", d)
 		}
 	})
+}
+
+// The same under the QUIC look with something open, where each path would have its flow taken for cut
+// and open others until one is answered.
+func TestAtRestWithNoNetworkALookIsPatient(t *testing.T) {
+	if underRace {
+		t.Skip("a timer of a flow that nobody waits for reads handshakeTimeout after the test")
+	}
+	timeout := handshakeTimeout
+	handshakeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { handshakeTimeout = timeout })
+	restTimes(t, 4*time.Second, 6*time.Second, time.Hour)
+	cli, tap, _ := restPairBy(t, time.Minute, 5*time.Millisecond, 0, func(c *Config) {
+		c.Obfs, c.Look, c.LookName, c.Rests = false, "quic", "example.com", true
+	})
+	str, err := cli.OpenStream("192.0.2.1:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := streamEcho(str, "one", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	cli.SetResting(true)
+	time.Sleep(300 * time.Millisecond)
+	tap.mute.Store(true)
+	time.Sleep(6 * time.Second)
+	up, beats := tap.up.Load(), tap.beats.Load()
+	time.Sleep(12 * time.Second)
+	up, beats = tap.up.Load()-up, tap.beats.Load()-beats
+	t.Logf("12 s of no network at a beat of 3.2 to 4 s: %d datagrams in %d bursts", up, beats)
+	if up > 300 || beats > 24 { // asked on and on it was 37
+		t.Errorf("%d datagrams in %d bursts in 12 s without a network", up, beats)
+	}
+	tap.mute.Store(false)
+	cli.SetResting(false)
+	cli.Check()
+	if err := streamEcho(str, "two", 5*time.Second); err != nil {
+		t.Errorf("the stream once the network was back: %v", err)
+	}
 }
 
 // Whatever is called when, before Start and after the end.

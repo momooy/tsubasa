@@ -15,7 +15,7 @@ import (
 var hearingRoutes sync.Map // uintptr -> *func(netip.Prefix, bool)
 
 var onRoute = sync.OnceValue(func() uintptr {
-	return windows.NewCallback(func(who uintptr, row *windows.MibIpForwardRow2, kind uintptr) uintptr {
+	return callback(func(who uintptr, row *windows.MibIpForwardRow2, kind uintptr) uintptr {
 		if f, ok := hearingRoutes.Load(who); ok && row != nil && kind == windows.MibAddInstance {
 			if to, ok := addrOf(&row.DestinationPrefix.Prefix); ok {
 				gw, ok := addrOf(&row.NextHop)

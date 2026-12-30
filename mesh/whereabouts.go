@@ -111,7 +111,7 @@ func appendPlaces(b []byte, at []Place) []byte {
 	at = at[:min(len(at), maxPlaces)]
 	b = append(b, byte(len(at)))
 	for _, p := range at {
-		b = append(binary.BigEndian.AppendUint16(appendAddr(b, p.Addr.Addr()), p.Addr.Port()), bit(p.Seen)|bit(p.Near)<<1)
+		b = append(binary.BigEndian.AppendUint16(appendAddr(b, p.Addr.Addr()), p.Addr.Port()), bit(p.Seen)|bit(p.Near)<<1|bit(p.Moves)<<2)
 	}
 	return b
 }
@@ -121,7 +121,7 @@ func (r *reader) places() (at []Place) {
 		a := r.addr()
 		p := netip.AddrPortFrom(a, r.u16())
 		how := r.u8()
-		at = append(at, Place{Addr: p, Seen: how&1 != 0, Near: how&2 != 0})
+		at = append(at, Place{Addr: p, Seen: how&1 != 0, Near: how&2 != 0, Moves: how&4 != 0})
 	}
 	return at
 }

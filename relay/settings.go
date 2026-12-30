@@ -39,7 +39,7 @@ func (c *Client) cfg() *settings {
 
 // goingBy is cfg with what is the client's own in it.
 func (c *Client) goingBy(cfg Config, keepalive time.Duration) *settings {
-	cfg.gone, cfg.back = c.lost, c.awake.Tell
+	cfg.gone, cfg.back, cfg.joins = c.lost, c.awake.Tell, &c.joins
 	cfg.dialing = c.phone.dialing
 	if cfg.Hellos == nil {
 		cfg.Hellos = new(Hellos)
@@ -101,7 +101,7 @@ func (c *Client) goBy(s *settings) {
 	if s.Calibrate {
 		cs := s.Calib
 		if cs.MaxWire <= 0 {
-			if l := c.currentLink(); l != nil {
+			if l := c.currentLink(); l != nil && !s.lookQUIC() { // it is what the server sends that is looked at
 				cs.MaxWire = l.Params().MaxWire
 			} else {
 				cs.MaxWire = s.linkConfig().MaxWire

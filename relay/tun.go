@@ -90,10 +90,10 @@ func newTunApp(dev *tun.Device, cfg Config) *tunApp {
 func (t *tunApp) WritePacket(pkt []byte) error { _, err := t.dev.Write(pkt); return err }
 func (t *tunApp) Close() error                 { return t.dev.Close() }
 
-// routedApp wraps a tunApp with a PacketRouter for per-app routing. On read it
+// routedApp wraps a tunApp with a PacketRouter. On read it
 // asks the router how to handle each packet, skipping packets it diverts
 // out-of-band (direct flows) and tunnelling the rest; on write it lets the
-// router undo any rewrite (DNS steering) before the packet reaches the TUN.
+// router undo any rewrite before the packet reaches the TUN.
 // Used only when Config.Router is set — otherwise the bare tunApp is used and
 // the path is identical to before.
 type routedApp struct {

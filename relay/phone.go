@@ -158,6 +158,22 @@ func (c *Client) gaveUpLately() bool {
 	return c.phone.on.Load() && at != 0 && time.Since(time.Unix(0, at)) < restBeat*3/4
 }
 
+// waitsForNet waits for as long as that is so, before another flow is opened for a path whose own
+// carries nothing any more (standBy): that is asked on and on as well, until one is answered.
+func (c *Client) waitsForNet(ctx context.Context) {
+	for ctx.Err() == nil {
+		stir := c.phone.stir.Next()
+		if !c.gaveUpLately() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-stir:
+		case <-time.After(restBeat / 8):
+		}
+	}
+}
+
 // wanted is told that the application opens a connection. A dead path is asked less and less
 // often, every 32 s in the end, and another session with it (tend): for a page that somebody
 // waits for that is too long, when the server has come back meanwhile.

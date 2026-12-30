@@ -45,6 +45,14 @@ func (c Config) within(mtu int) Config {
 	return c
 }
 
+// MostUp is how long the datagrams are at the most that a client of c sends (link.Short).
+func (c Config) MostUp() int {
+	if most := mimic.DefaultShape.Datagram; c.lookQUIC() && (c.MaxWire == 0 || c.MaxWire > most) {
+		return most
+	}
+	return c.MaxWire
+}
+
 // ipv6More is how much longer an IP header is over IPv6. A datagram is as much shorter
 // there. As long as over IPv4 it came to the 1500 bytes of an Ethernet frame, and a line
 // that goes over PPPoE, as many at home do, passes 1492: nothing of full length arrived
